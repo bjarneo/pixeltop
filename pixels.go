@@ -152,17 +152,27 @@ func downsample(img image.Image, w, h int) *pixmap {
 	sw, sh := b.Dx(), b.Dy()
 	cw, ch := sw, sh
 	if float64(sw)/float64(sh) > float64(w)/float64(h) {
-		cw = sh * w / h
+		cw = max(1, sh*w/h)
 	} else {
-		ch = sw * h / w
+		ch = max(1, sw*h/w)
 	}
 	x0, y0 := b.Min.X+(sw-cw)/2, b.Min.Y+(sh-ch)/2
+	read := pixelReader(img)
+	if cw < w || ch < h {
+		p := newPixmap(w, h)
+		for y := range h {
+			for x := range w {
+				r, g, b := read(x0+x*cw/w, y0+y*ch/h)
+				p.set(x, y, RGB{r, g, b})
+			}
+		}
+		return p
+	}
 
 	// Sample about eight source pixels per target pixel on each axis.
 	step := max(1, min(cw/(w*8), ch/(h*8)))
 	sums := make([][4]uint64, w*h)
 
-	read := pixelReader(img)
 	for y := 0; y < ch; y += step {
 		ty := y * h / ch
 		for x := 0; x < cw; x += step {
@@ -264,75 +274,4 @@ func mosaic(t *Theme, w, h int) *pixmap {
 	}
 	wordmark(p, []RGB{t.Magenta, t.Accent, t.Cyan})
 	return p
-}
-
-// ── Omarchy logo ────────────────────────────────────────────────────────────
-
-// omarchyLogo is the Omarchy mark on its 13 by 13 grid. It is sampled from
-// icon.txt in the Omarchy repository.
-var omarchyLogo = [13]string{
-	"#############",
-	"#.....#.....#",
-	"#.#####..##.#",
-	"#.#.......#.#",
-	"#.#.......#.#",
-	"#.#.......#.#",
-	"###.......#.#",
-	"#.#.......#.#",
-	"#.#.......#.#",
-	"#.#.......#.#",
-	"#.#########.#",
-	"#.....#.....#",
-	"#######.#####",
-}
-
-// logoScale returns the largest scale at which the logo fits w cells and
-// maxRows rows. Scale 2 draws each logo pixel as a full block. Scale 1 uses
-// half blocks. A maxRows of 0 sets no row limit.
-func logoScale(w, maxRows int) int {
-	if w >= 26 && (maxRows <= 0 || maxRows >= 13) {
-		return 2
-	}
-	return 1
-}
-
-// logoLines draws the Omarchy mark at scale u, centered in w cells. The
-// color steps along a diagonal gradient, one color for each logo pixel.
-func logoLines(stops []RGB, w, u int) []string {
-	size := 13 * u
-	on := func(px, py int) (bool, RGB) {
-		if py >= size {
-			return false, RGB{}
-		}
-		ux, uy := px/u, py/u
-		if omarchyLogo[uy][ux] != '#' {
-			return false, RGB{}
-		}
-		return true, gradient(stops, float64(ux+uy)/24)
-	}
-	indent := strings.Repeat(" ", max(0, (w-size)/2))
-	out := make([]string, 0, (size+1)/2)
-	for row := 0; row < size; row += 2 {
-		var b strings.Builder
-		b.WriteString(indent)
-		for x := range size {
-			top, tc := on(x, row)
-			bot, bc := on(x, row+1)
-			switch {
-			case top && bot && (tc == bc || depth == depthNone):
-				b.WriteString(fg(tc) + "█")
-			case top && bot:
-				b.WriteString(fg(tc) + bg(bc) + "▀" + rst())
-			case top:
-				b.WriteString(fg(tc) + "▀")
-			case bot:
-				b.WriteString(fg(bc) + "▄")
-			default:
-				b.WriteByte(' ')
-			}
-		}
-		b.WriteString(rst())
-		out = append(out, b.String())
-	}
-	return out
 }

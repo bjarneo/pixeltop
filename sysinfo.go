@@ -35,12 +35,14 @@ type Info struct {
 	GPUs        []string
 	Locale      string
 
-	CPU   CPU
-	Mem   Mem
-	Disks []Disk
-	Net   Net
-	Bat   *Battery
-	Desk  Desktop
+	CPU       CPU
+	Mem       Mem
+	Disks     []Disk
+	Net       Net
+	Bat       *Battery
+	Desk      Desktop
+	Processes []process
+	cpuSample []cpuTimes
 }
 
 type CPU struct {
@@ -92,7 +94,14 @@ func collect(sample time.Duration) *Info {
 		go func() { defer wg.Done(); fn() }()
 	}
 
-	gor(func() { in.CPU = readCPU(sample) })
+	gor(func() {
+		before := readCPUTimes()
+		prev := readProcesses()
+		in.CPU, in.cpuSample = readCPU(sample, before)
+		in.Processes = readProcesses()
+		processUsage(prev, in.Processes, before, in.cpuSample)
+		sortProcesses(in.Processes, false)
+	})
 	gor(func() { in.Shell = shellVersion() })
 	gor(func() { in.WM, in.Session, in.Displays = windowManager() })
 	gor(func() { in.Desk = desktopSettings() })
@@ -532,9 +541,8 @@ func usage(a, b cpuTimes) float64 {
 
 var cpuNoise = regexp.MustCompile(`\((R|TM|tm|r)\)|\s+\d+-Core Processor|\s+(CPU|Processor)\b|\s*@.*$|\s+w/.*$|\s+with Radeon.*$`)
 
-func readCPU(sample time.Duration) CPU {
+func readCPU(sample time.Duration, before []cpuTimes) (CPU, []cpuTimes) {
 	c := CPU{}
-	before := readCPUTimes()
 
 	cores := map[string]bool{}
 	var phys, implementer string
@@ -581,17 +589,17 @@ func readCPU(sample time.Duration) CPU {
 	c.Temp = cpuTemp()
 	c.Load, c.Procs = loadAvg()
 
-	c.NoUsage = len(before) == 0
 	time.Sleep(sample)
 	after := readCPUTimes()
-	if len(before) > 0 && len(after) == len(before) {
+	c.NoUsage = len(before) == 0 || len(after) != len(before)
+	if !c.NoUsage {
 		c.Total = usage(before[0], after[0])
 		for i := 1; i < len(after); i++ {
 			c.PerCore = append(c.PerCore, usage(before[i], after[i]))
 		}
 	}
 	c.CurGHz = curFreq()
-	return c
+	return c, after
 }
 
 // armCores names the ARM Ltd core designs by their CPU part number.

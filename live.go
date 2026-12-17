@@ -14,25 +14,28 @@ const historySize = 512
 
 // liveState keeps the counters that rates and usage are computed from.
 type liveState struct {
-	cpu    []cpuTimes
 	rx, tx uint64
 	at     time.Time
 	hist   history
 	tick   int
 }
 
-func (s *liveState) update(in *Info) {
+func (s *liveState) update(in *Info, byMemory bool) {
 	now := time.Now()
 	cur := readCPUTimes()
-	in.CPU.NoUsage = len(cur) == 0
-	if len(s.cpu) == len(cur) && len(cur) > 0 {
-		in.CPU.Total = usage(s.cpu[0], cur[0])
+	list := readProcesses()
+	processUsage(in.Processes, list, in.cpuSample, cur)
+	sortProcesses(list, byMemory)
+	in.Processes = list
+	in.CPU.NoUsage = len(cur) == 0 || len(in.cpuSample) != len(cur)
+	if !in.CPU.NoUsage {
+		in.CPU.Total = usage(in.cpuSample[0], cur[0])
 		in.CPU.PerCore = in.CPU.PerCore[:0]
 		for i := 1; i < len(cur); i++ {
-			in.CPU.PerCore = append(in.CPU.PerCore, usage(s.cpu[i], cur[i]))
+			in.CPU.PerCore = append(in.CPU.PerCore, usage(in.cpuSample[i], cur[i]))
 		}
 	}
-	s.cpu = cur
+	in.cpuSample = cur
 	in.CPU.CurGHz = curFreq()
 	in.CPU.Temp = cpuTemp()
 	in.CPU.Load, in.CPU.Procs = loadAvg()
@@ -58,6 +61,8 @@ func (s *liveState) update(in *Info) {
 		in.Net = network()
 		if in.Net.Iface != iface {
 			s.rx, s.tx = in.Net.RX, in.Net.TX
+			s.hist.rx, s.hist.tx = nil, nil
+			s.at = time.Time{}
 		}
 	}
 
@@ -90,9 +95,11 @@ func push(v []float64, x float64) []float64 {
 // or, for the active theme, the theme or the wallpaper changed.
 func themeStamp(spec string, t *Theme) string {
 	var b strings.Builder
-	if t.File != "" {
-		if st, err := os.Stat(t.File); err == nil {
-			fmt.Fprintf(&b, "%s|%d|%d", t.File, st.Size(), st.ModTime().UnixNano())
+	for _, path := range []string{t.File, t.Wallpaper} {
+		if path != "" {
+			if st, err := os.Stat(path); err == nil {
+				fmt.Fprintf(&b, "%s|%d|%d", path, st.Size(), st.ModTime().UnixNano())
+			}
 		}
 	}
 	if spec == "" {
@@ -108,7 +115,6 @@ func runLive(o options, t *Theme) error {
 	interval := time.Duration(max(250, o.interval)) * time.Millisecond
 	in := collect(120 * time.Millisecond)
 	st := &liveState{}
-	st.cpu = readCPUTimes()
 	st.rx, st.tx, st.at = in.Net.RX, in.Net.TX, time.Now()
 	st.hist.cpu = []float64{in.CPU.Total}
 	stamp := themeStamp(o.theme, t)
@@ -136,8 +142,21 @@ func runLive(o options, t *Theme) error {
 				return
 			}
 			// A lone escape is the Esc key. Longer sequences are other keys.
-			if n == 1 || buf[0] != 0x1b {
-				keys <- buf[0]
+			for i := 0; i < n; i++ {
+				if buf[i] == 0x1b && i+1 < n {
+					if i+2 < n && buf[i+1] == '[' {
+						switch buf[i+2] {
+						case 'A':
+							keys <- 'k'
+						case 'B':
+							keys <- 'j'
+						}
+						i += 2
+						continue
+					}
+					break
+				}
+				keys <- buf[i]
 			}
 		}
 	}()
@@ -147,21 +166,16 @@ func runLive(o options, t *Theme) error {
 
 	var prev []string
 	lastW, lastH := 0, 0
+	lay := layout{hist: &st.hist, d: detail{cpuH: 4, netH: 2}}
 	draw := func() {
 		cols, rows := termSize()
 		w := cols
 		if o.width > 0 {
 			w = min(o.width, cols)
 		}
-		lay := layout{
-			hist:  &st.hist,
-			clock: time.Now().Format("15:04:05"),
-			hint:  fmt.Sprintf("- %dms + · q quit", interval.Milliseconds()),
-			d:     detail{cpuH: 4, netH: 2},
-		}
-		if o.noLogo {
-			lay.d.logo = 2
-		}
+		lay.clock = time.Now().Format("15:04:05")
+		lay.interval = interval.Milliseconds()
+		lay.clampOffset(t, in, w, rows)
 		lines := dashboard(t, in, w, rows, lay)
 
 		// Send only the lines that changed since the last frame. A new size
@@ -172,24 +186,22 @@ func runLive(o options, t *Theme) error {
 		if prev == nil {
 			out.WriteString(rst() + "\x1b[2J")
 		}
-		next := make([]string, len(lines))
 		for i, l := range lines {
-			next[i] = compactSGR(rst() + l + rst())
-			if i < len(prev) && prev[i] == next[i] {
+			if i < len(prev) && prev[i] == l {
 				continue
 			}
 			// A line that fills the row leaves the cursor on the last cell,
 			// where an erase would delete the right border.
 			el := "\x1b[K"
-			if vlen(next[i]) >= cols {
+			if vlen(l) >= cols {
 				el = ""
 			}
-			fmt.Fprintf(out, "\x1b[%d;1H%s%s", i+1, next[i], el)
+			fmt.Fprintf(out, "\x1b[%d;1H%s%s", i+1, compactSGR(rst()+l+rst()), el)
 		}
-		if len(prev) > len(next) {
-			fmt.Fprintf(out, "\x1b[%d;1H%s\x1b[J", len(next)+1, rst())
+		if len(prev) > len(lines) {
+			fmt.Fprintf(out, "\x1b[%d;1H%s\x1b[J", len(lines)+1, rst())
 		}
-		prev = next
+		prev = lines
 		out.Flush()
 	}
 
@@ -198,12 +210,12 @@ func runLive(o options, t *Theme) error {
 		if next == stamp {
 			return
 		}
-		stamp = next
 		nt, err := loadTheme(o.theme, false)
 		if err != nil {
 			return
 		}
 		t = nt
+		stamp = themeStamp(o.theme, t)
 		setCanvas(o, t)
 		in.Desk = desktopSettings()
 		in.Terminal, in.TermFont = terminal()
@@ -216,22 +228,47 @@ func runLive(o options, t *Theme) error {
 	for {
 		select {
 		case <-ticker.C:
-			st.update(in)
+			if lay.paused {
+				continue
+			}
+			st.update(in, lay.byMemory)
 			reload()
 			draw()
 		case k, ok := <-keys:
 			switch {
 			case !ok || k == 'q' || k == 'Q' || k == 0x1b || k == 3:
 				return nil
+			case k == 'p' || k == 't':
+				if lay.focus == k {
+					lay.focus = 0
+				} else {
+					lay.focus = k
+				}
+				lay.offset = 0
+			case k == 's':
+				lay.byMemory = !lay.byMemory
+				sortProcesses(in.Processes, lay.byMemory)
+				lay.offset = 0
+			case k == ' ':
+				lay.paused = !lay.paused
+				if !lay.paused {
+					st.update(in, lay.byMemory)
+					reload()
+				}
+			case lay.focus != 0 && k == 'j':
+				lay.offset++
+			case lay.focus != 0 && k == 'k':
+				lay.offset--
 			case k == '+' || k == '=':
 				interval = min(interval+250*time.Millisecond, 10*time.Second)
 				ticker.Reset(interval)
-				draw()
 			case k == '-' || k == '_':
 				interval = max(interval-250*time.Millisecond, 250*time.Millisecond)
 				ticker.Reset(interval)
-				draw()
+			default:
+				continue
 			}
+			draw()
 		case s := <-sig:
 			if s != syscall.SIGWINCH {
 				return nil

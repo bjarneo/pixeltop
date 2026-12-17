@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"unicode/utf8"
 )
 
 // ── visible width ───────────────────────────────────────────────────────────
@@ -55,12 +56,7 @@ func skipEscape(s string, i int) int {
 }
 
 func decodeRune(s string) (rune, int) {
-	for i, r := range s {
-		if i == 0 {
-			return r, len(string(r))
-		}
-	}
-	return 0, 1
+	return utf8.DecodeRuneInString(s)
 }
 
 // runeWidth treats East Asian wide characters and emoji as two cells.
@@ -141,42 +137,30 @@ func clip(s string, w int) string {
 
 // ── boxes ───────────────────────────────────────────────────────────────────
 
-var superscript = []string{"⁰", "¹", "²", "³", "⁴", "⁵", "⁶", "⁷", "⁸", "⁹"}
-
 type box struct {
 	title string
-	num   int
 	color RGB
 	right string // label in the top border, at the right
-	foot  string // label in the bottom border, at the right
 	lines []string
 }
 
 // inner is the content width of a box that is w cells wide.
 func inner(w int) int { return w - 4 }
 
-// render draws the box with rounded corners and a btop style title.
+// render keeps borders quiet so the title and values stand out.
 // Content lines must already fit the inner width.
 func (b *box) render(t *Theme, w, h int) []string {
 	// Every line starts with rst, so that a canvas also paints the border.
-	line := fg(b.color)
+	line := fg(blend(t.Background, b.color, 0.48))
 	edge := func(s string) string { return line + s }
 	out := make([]string, 0, h)
 
-	title := ""
-	tw := 0
-	if b.title != "" {
-		sup := ""
-		if b.num > 0 && b.num < len(superscript) {
-			sup = superscript[b.num]
-		}
-		title = edge("┐") + fg(t.Accent) + bold(sup) + fg(t.Foreground) + bold(b.title) + edge("┌")
-		tw = vlen(sup) + vlen(b.title) + 2
-	}
+	title := " " + fg(t.text(b.color)) + bold(b.title) + " "
+	tw := vlen(title)
 	right := ""
 	rw := 0
-	if b.right != "" && w-5-tw-vlen(b.right) > 3 {
-		right = edge("┐") + fg(t.Foreground) + b.right + edge("┌─")
+	if b.right != "" && w-tw-vlen(b.right) >= 7 {
+		right = " " + fg(t.Foreground) + b.right + edge(" ─")
 		rw = vlen(b.right) + 3
 	}
 	fill := max(0, w-3-tw-rw)
@@ -190,13 +174,7 @@ func (b *box) render(t *Theme, w, h int) []string {
 		out = append(out, rst()+edge("│")+rst()+" "+pad(clip(content, inner(w)), inner(w))+rst()+" "+edge("│"))
 	}
 
-	foot := ""
-	fw := 0
-	if b.foot != "" && w-6-vlen(b.foot) > 2 {
-		foot = edge("┘") + fg(t.dim()) + b.foot + edge("└─")
-		fw = vlen(b.foot) + 3
-	}
-	out = append(out, rst()+edge("╰"+strings.Repeat("─", max(0, w-2-fw)))+foot+edge("╯")+rst())
+	out = append(out, rst()+edge("╰"+strings.Repeat("─", max(0, w-2))+"╯")+rst())
 	return out
 }
 

@@ -78,25 +78,18 @@ func (t *Theme) shades() []swatch {
 
 // dim is the color for labels and secondary text. It keeps a readable
 // contrast even when a theme sets muted close to the background.
-func (t *Theme) dim() RGB {
-	c := t.Muted
-	if contrast(c, t.Background) < 2.6 {
-		c = blend(t.Background, t.Foreground, 0.55)
+func (t *Theme) dim() RGB { return t.text(t.Muted) }
+
+// Keep raw swatches exact. Move text toward the foreground for legibility.
+func (t *Theme) text(c RGB) RGB {
+	for i := 0; i < 5 && contrast(c, t.Background) < 4.5; i++ {
+		c = blend(c, t.Foreground, 0.25)
 	}
 	return c
 }
 
 // track is the color of the empty part of a meter.
 func (t *Theme) track() RGB { return blend(t.Background, t.Foreground, 0.16) }
-
-// logo is the gradient of the Omarchy mark: from the accent to cyan.
-func (t *Theme) logo() []RGB {
-	first := t.Accent
-	if dist(t.Accent, t.Blue) < 40*40 {
-		first = t.Magenta
-	}
-	return []RGB{first, t.Blue, t.Cyan}
-}
 
 // heat is the low to high gradient for meters, as in btop.
 func (t *Theme) heat() []RGB { return []RGB{t.Green, t.Yellow, t.Red} }

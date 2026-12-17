@@ -35,7 +35,9 @@ func graph(values []float64, w, h int, stops []RGB, t *Theme) []string {
 	out := make([]string, h)
 	for row := range h {
 		var b strings.Builder
-		b.WriteString(fg(gradient(stops, 1-(float64(row)+0.5)/float64(h))))
+		ink := fg(gradient(stops, 1-(float64(row)+0.5)/float64(h)))
+		guide := h >= 6 && depth != depthNone && (row == h/4 || row == h/2 || row == 3*h/4)
+		b.WriteString(ink)
 		for cx := range w {
 			var r rune
 			for dy := range 4 {
@@ -47,7 +49,9 @@ func graph(values []float64, w, h int, stops []RGB, t *Theme) []string {
 					r |= dotRight[dy]
 				}
 			}
-			if r == 0 {
+			if r == 0 && guide && cx%4 == 0 {
+				b.WriteString(fg(t.track()) + "·" + ink)
+			} else if r == 0 {
 				b.WriteByte(' ')
 			} else {
 				b.WriteRune(0x2800 + r)

@@ -18,24 +18,28 @@ type history struct {
 // a larger value shows less. The layout engine raises these values until the
 // dashboard fits the terminal.
 type detail struct {
-	logo  int // 0 full size, 1 small, 2 hidden
-	theme int // 0 all rows, 1 no desktop rows, 2 name and palette only
-	sys   int // 0 all rows, 1 compact, 2 minimal, 3 hidden
-	cpu   int // 0 all rows, 1 no load row, 2 total and cores only
-	cpuH  int // rows of the cpu graph in the live view
-	mem   int // 0 all rows, 1 ram, swap and one disk, 2 ram only
-	net   int // 0 all rows, 1 ip and totals, 2 hidden
-	netH  int // rows of each network graph in the live view
-	bat   int // 0 all rows, 1 meter only, 2 hidden
+	proc     int // process rows
+	theme    int // 0 all rows, 1 no desktop rows, 2 name and palette only
+	sys      int // 0 all rows, 1 compact, 2 minimal, 3 hidden
+	cpu      int // 0 all rows, 1 no load row, 2 total and cores only
+	cpuH     int // rows of the cpu graph in the live view
+	coreRows int // rows of individual logical CPU meters
+	mem      int // 0 all rows, 1 ram, swap and one disk, 2 ram only
+	net      int // 0 all rows, 1 ip and totals, 2 hidden
+	netH     int // rows of each network graph in the live view
+	bat      int // 0 all rows, 1 meter only, 2 hidden
 }
 
-// layout carries the live data and the labels that go into the borders.
+// layout carries the live data and the current keyboard controls.
 type layout struct {
-	hist  *history // nil in the snapshot view
-	clock string   // label in the sys box footer
-	hint  string   // label in the theme box footer
-	stack bool     // one box per row, for the one column plan
-	d     detail
+	hist             *history // nil in the snapshot view
+	clock            string
+	interval         int64
+	focus            byte
+	paused, byMemory bool
+	offset           int
+	stack            bool // keep network and battery on separate rows
+	d                detail
 }
 
 // minWidth and minHeight are the smallest terminal that the dashboard uses.
@@ -51,7 +55,7 @@ type plan struct {
 	widths  []int
 	cols    [][]string
 	penalty int  // makes a plan with more columns lose a tie
-	stack   bool // one box per row
+	stack   bool // one box per row within each column
 }
 
 // Width breakpoints. Below twoColumns, the dashboard collapses to one
@@ -74,31 +78,30 @@ const (
 func plans(w int) []plan {
 	var out []plan
 	if w < twoColumns {
-		out = append(out, plan{widths: []int{w}, cols: [][]string{{"theme", "sys", "cpu", "mem", "net", "bat"}}, stack: true})
+		out = append(out, plan{widths: []int{w}, cols: [][]string{{"theme", "cpu", "mem", "proc", "net", "bat", "sys"}}, stack: true})
 	}
 	if w < shortTwoColumns {
 		return out
 	}
-	two := min(w, 128)
-	lw := max(38, min(46, two*2/5))
+	lw := max(38, min(54, w*2/5))
 	penalty := 0
 	if w < twoColumns {
 		penalty = shortTwoPenalty
 	}
-	out = append(out, plan{widths: []int{lw, two - lw}, penalty: penalty, cols: [][]string{{"theme"}, {"sys", "cpu", "mem", "net", "bat"}}})
+	if w < threeColumns {
+		out = append(out, plan{widths: []int{lw, w - lw}, penalty: penalty, cols: [][]string{{"theme", "sys"}, {"cpu", "mem", "proc", "net", "bat"}}})
+	}
 	if w >= threeColumns {
-		three := min(w, 180)
-		lw := max(38, min(46, three*3/10))
-		mw := (three - lw) / 2
-		out = append(out, plan{widths: []int{lw, mw, three - lw - mw}, penalty: 1,
-			cols: [][]string{{"theme"}, {"sys", "mem"}, {"cpu", "net", "bat"}}})
+		lw := min(54, w*3/10)
+		mw := (w - lw) / 2
+		out = append(out, plan{widths: []int{lw, mw, w - lw - mw},
+			cols: [][]string{{"theme", "sys", "bat"}, {"cpu", "mem", "net"}, {"proc"}}})
 	}
 	if w >= fourColumns {
-		four := min(w, 240)
-		lw := max(38, min(46, four/4))
-		cw := (four - lw) / 3
-		out = append(out, plan{widths: []int{lw, cw, cw, four - lw - 2*cw}, penalty: 2,
-			cols: [][]string{{"theme"}, {"sys"}, {"cpu"}, {"mem", "net", "bat"}}})
+		lw := min(54, w/4)
+		cw := (w - lw) / 3
+		out = append(out, plan{widths: []int{lw, cw, cw, w - lw - 2*cw}, penalty: 2,
+			cols: [][]string{{"theme"}, {"cpu", "mem"}, {"proc"}, {"sys", "net", "bat"}}})
 	}
 	return out
 }
@@ -113,24 +116,25 @@ var reductions = []struct {
 	{1, func(d *detail) { d.netH = min(d.netH, 1) }},
 	{1, func(d *detail) { d.cpuH = min(d.cpuH, 3) }},
 	{1, func(d *detail) { d.cpuH = min(d.cpuH, 2) }},
-	{2, func(d *detail) { d.logo = max(d.logo, 1) }},
+	{1, func(d *detail) { d.proc = min(d.proc, 5) }},
 	{2, func(d *detail) { d.sys = max(d.sys, 1) }},
 	{2, func(d *detail) { d.netH = 0 }},
 	{1, func(d *detail) { d.cpuH = min(d.cpuH, 1) }},
 	{2, func(d *detail) { d.bat = max(d.bat, 1) }},
-	{3, func(d *detail) { d.logo = 2 }},
+	{2, func(d *detail) { d.proc = min(d.proc, 3) }},
 	{3, func(d *detail) { d.mem = max(d.mem, 1) }},
 	{2, func(d *detail) { d.cpuH = 0 }},
 	{4, func(d *detail) { d.sys = max(d.sys, 2) }},
-	{4, func(d *detail) { d.net = max(d.net, 1) }},
 	{4, func(d *detail) { d.theme = max(d.theme, 1) }},
+	{4, func(d *detail) { d.net = max(d.net, 1) }},
+	{8, func(d *detail) { d.sys = 3 }},
+	{8, func(d *detail) { d.theme = 2 }},
 	{6, func(d *detail) { d.bat = 2 }},
 	{5, func(d *detail) { d.cpu = max(d.cpu, 1) }},
 	{5, func(d *detail) { d.mem = 2 }},
 	{8, func(d *detail) { d.net = 2 }},
-	{8, func(d *detail) { d.sys = 3 }},
-	{8, func(d *detail) { d.theme = 2 }},
 	{8, func(d *detail) { d.cpu = 2 }},
+	{9, func(d *detail) { d.proc = 1 }},
 }
 
 // dashboard renders the main view in w columns and at most rows rows. A
@@ -140,27 +144,74 @@ func dashboard(t *Theme, in *Info, w, rows int, lay layout) []string {
 	if w < minWidth || (rows > 0 && rows < minHeight) {
 		return tooSmall(t, w, rows)
 	}
-	var best []string
+	if lay.hist != nil && rows > 0 {
+		rows-- // Reserve one row for the controls, even in a small tile.
+	}
+	lines := dashboardBody(t, in, w, rows, lay)
+	if lay.hist != nil {
+		// Anchor the shortcuts to the bottom even when a view has little data.
+		for len(lines) < rows {
+			lines = append(lines, strings.Repeat(" ", w))
+		}
+		lines = append(lines, lay.status(t, w))
+	}
+	return lines
+}
+
+func dashboardBody(t *Theme, in *Info, w, rows int, lay layout) []string {
+	if lay.focus == 'p' {
+		return processGrid(t, in, w, rows, lay)
+	}
+	if lay.focus == 't' {
+		return themeView(t, in, w, rows, lay)
+	}
+	if rows > 0 && (rows < 14 || w < shortTwoColumns && rows < 19) {
+		return compactDashboard(t, in, w, rows, lay)
+	}
+	if lay.hist != nil && w >= twoColumns && rows >= 36 {
+		return expandedDashboard(t, in, w, rows, lay)
+	}
+	lay.d.proc = 7
+	var best func() []string
 	bestLoss := -1
 	for _, p := range plans(w) {
+		if bestLoss >= 0 && p.penalty >= bestLoss {
+			continue
+		}
 		lines, loss := p.fit(t, in, rows, lay)
 		if loss += p.penalty; bestLoss < 0 || loss < bestLoss {
 			best, bestLoss = lines, loss
 		}
 	}
-	return best
+	return best()
 }
 
-// fit reduces each column on its own until it fits the rows, then draws all
-// columns at the same height.
-func (p plan) fit(t *Theme, in *Info, rows int, lay layout) ([]string, int) {
+// Give the fixed facts a natural height. Charts use the same height beside
+// them, and the sorted process list fills the rest of the terminal.
+func expandedDashboard(t *Theme, in *Info, w, rows int, lay layout) []string {
+	left := min(56, max(38, w/3))
+	p := plan{widths: []int{left, w - left}, cols: [][]string{{"theme", "sys", "bat"}, {"cpu", "mem", "net"}}}
+	if w >= threeColumns && in.Net.Iface != "" {
+		middle := (w - left) * 11 / 20
+		p = plan{widths: []int{left, middle, w - left - middle}, cols: [][]string{{"theme", "sys"}, {"cpu", "mem"}, {"net", "bat"}}, stack: true}
+	}
+	height := columnMeasure(t, in, left, lay)(p.cols[0], lay.d)
+	height = min(rows-8, max(22, height))
+	render, _ := p.fit(t, in, height, lay)
+	return append(render(), processGrid(t, in, w, rows-height, lay)...)
+}
+
+// fit reduces each column independently. Defer the final render until the
+// dashboard selects a plan.
+func (p plan) fit(t *Theme, in *Info, rows int, lay layout) (func() []string, int) {
 	lay.stack = p.stack
 	loss := 0
 	lays := make([]layout, len(p.cols))
 	heights := make([]int, len(p.cols))
 	cols := slices.Clone(p.cols)
 	for i, names := range cols {
-		height := func(l layout) int { return columnHeight(t, in, names, p.widths[i], l) }
+		measure := columnMeasure(t, in, p.widths[i], lay)
+		height := func(l layout) int { return measure(names, l.d) }
 		replay := func(steps []int) layout {
 			l := lay
 			for _, k := range steps {
@@ -172,8 +223,7 @@ func (p plan) fit(t *Theme, in *Info, rows int, lay layout) ([]string, int) {
 		l, h := lay, height(lay)
 		var applied []int
 		// Apply the first step that saves rows, then scan again from the
-		// start. A step can start to save rows only after a later step, for
-		// example a smaller logo beside a shorter list.
+		// start. Adjacent boxes can share a row.
 		for rows > 0 && h > rows {
 			saved := false
 			for k, r := range reductions {
@@ -182,6 +232,9 @@ func (p plan) fit(t *Theme, in *Info, rows int, lay layout) ([]string, int) {
 				}
 				next := l
 				r.apply(&next.d)
+				if next.d == l.d {
+					continue
+				}
 				if nh := height(next); nh < h {
 					l, h, saved = next, nh, true
 					applied = append(applied, k)
@@ -210,7 +263,7 @@ func (p plan) fit(t *Theme, in *Info, rows int, lay layout) ([]string, int) {
 		for rows > 0 && h > rows && len(names) > 1 {
 			names = names[:len(names)-1]
 			cols[i] = names
-			h = columnHeight(t, in, names, p.widths[i], l)
+			h = height(l)
 			loss += 50
 		}
 		if rows > 0 && h > rows {
@@ -222,16 +275,17 @@ func (p plan) fit(t *Theme, in *Info, rows int, lay layout) ([]string, int) {
 	height := slices.Max(heights)
 	if rows > 0 {
 		height = min(height, rows)
+		if lay.hist != nil {
+			height = rows
+		}
 	}
-	blocks := make([][]string, len(cols))
-	for i, names := range cols {
-		blocks[i] = renderColumn(t, in, names, p.widths[i], lays[i], height)
-	}
-	lines := hjoin(p.widths, blocks...)
-	if rows > 0 && len(lines) > rows {
-		lines = lines[:rows]
-	}
-	return lines, loss
+	return func() []string {
+		blocks := make([][]string, len(cols))
+		for i, names := range cols {
+			blocks[i] = renderColumn(t, in, names, p.widths[i], lays[i], height)
+		}
+		return hjoin(p.widths, blocks...)
+	}, loss
 }
 
 // unit is one row of a column: a box, or boxes side by side.
@@ -270,11 +324,11 @@ func buildColumn(t *Theme, in *Info, names []string, w int, lay layout) []unit {
 		switch names[i] {
 		case "theme":
 			one(themeBox(t, in, w, lay), true)
+		case "proc":
+			one(processBox(t, in, w, lay, lay.d.proc), true)
 		case "sys":
 			if lay.d.sys < 3 {
-				b := sysBox(t, in, w, lay.d.sys)
-				b.foot = lay.clock
-				one(b, false)
+				one(sysBox(t, in, w, lay.d.sys), false)
 			}
 		case "cpu":
 			one(cpuBox(t, in, w, lay), false)
@@ -290,7 +344,7 @@ func buildColumn(t *Theme, in *Info, names []string, w int, lay layout) []unit {
 				i++
 				continue
 			}
-			one(netBox(t, in, w, lay), false)
+			one(netBox(t, in, w, lay), true)
 		case "bat":
 			if showBat {
 				one(batBox(t, in, w, lay.d.bat), false)
@@ -300,26 +354,92 @@ func buildColumn(t *Theme, in *Info, names []string, w int, lay layout) []unit {
 	return us
 }
 
-func columnHeight(t *Theme, in *Info, names []string, w int, lay layout) int {
-	h := 0
-	for _, u := range buildColumn(t, in, names, w, lay) {
-		h += u.height()
+// A fit probes dozens of combinations. Measure each distinct panel once
+// per frame, with the network and battery as one unit when they share a row.
+func columnMeasure(t *Theme, in *Info, w int, lay layout) func([]string, detail) int {
+	type key struct {
+		name    string
+		a, b, c int
 	}
-	return h
+	heights := make(map[key]int)
+	return func(names []string, d detail) int {
+		lay.d = d
+		h := 0
+		for i := 0; i < len(names); i++ {
+			k := key{name: names[i]}
+			first := i
+			switch k.name {
+			case "theme":
+				k.a = d.theme
+			case "sys":
+				k.a = d.sys
+			case "proc":
+				k.a = d.proc
+			case "cpu":
+				k.a, k.b = d.cpu, d.cpuH
+			case "mem":
+				k.a = d.mem
+			case "bat":
+				k.a = d.bat
+			case "net":
+				k.a, k.b = d.net, d.netH
+				if i+1 < len(names) && names[i+1] == "bat" {
+					k.c = d.bat + 1
+					i++
+				}
+			}
+			n, ok := heights[k]
+			if !ok {
+				for _, u := range buildColumn(t, in, names[first:i+1], w, lay) {
+					n += u.height()
+				}
+				heights[k] = n
+			}
+			h += n
+		}
+		return h
+	}
 }
 
-// renderColumn draws a column at height h. In the live view the cpu graph
-// takes the spare rows. Otherwise the last box that can grow takes them.
+// Give extra space to real processes before expanding graphs.
 func renderColumn(t *Theme, in *Info, names []string, w int, lay layout, h int) []string {
 	us := buildColumn(t, in, names, w, lay)
 	natural := 0
 	for _, u := range us {
 		natural += u.height()
 	}
-	if spare := h - natural; spare > 0 && lay.hist != nil && slices.Contains(names, "cpu") {
-		lay.d.cpuH += spare
+	if spare := h - natural; spare > 0 && slices.Contains(names, "proc") {
+		more := min(spare, max(0, len(in.Processes)-lay.d.proc))
+		lay.d.proc += more
+		natural += more
 		us = buildColumn(t, in, names, w, lay)
-		natural = h
+	}
+	if spare := h - natural; spare > 0 && lay.hist != nil {
+		cpu := !in.CPU.NoUsage && slices.Contains(names, "cpu")
+		if cpu && len(in.CPU.PerCore) > 0 {
+			columns := max(1, (inner(w)+2)/18)
+			needed := (len(in.CPU.PerCore) + columns - 1) / columns
+			if needed <= spare {
+				lay.d.coreRows = needed
+				spare -= needed
+			}
+		}
+		if slices.Contains(names, "net") && lay.d.net == 0 && in.Net.Iface != "" {
+			more := spare / 2
+			if cpu {
+				more = spare / 4
+			}
+			lay.d.netH += more
+			spare -= 2 * more
+		}
+		if cpu {
+			lay.d.cpuH += spare
+		}
+		us = buildColumn(t, in, names, w, lay)
+		natural = 0
+		for _, u := range us {
+			natural += u.height()
+		}
 	}
 	grow := -1
 	for i, u := range us {
@@ -364,31 +484,7 @@ func tooSmall(t *Theme, w, rows int) []string {
 // ── theme ───────────────────────────────────────────────────────────────────
 
 func themeBox(t *Theme, in *Info, w int, lay layout) *box {
-	iw := inner(w)
-	b := &box{title: "theme", num: 1, color: t.Accent, right: t.Mode, foot: lay.hint}
-	info := themeInfo(t, in, iw, lay.d.theme)
-	if lay.d.logo >= 2 {
-		b.lines = info
-		return b
-	}
-	maxRows := 0
-	if lay.d.logo == 1 {
-		maxRows = 7
-	}
-
-	// A wide single column puts the logo beside the details, when the
-	// details still get 40 cells. Otherwise the logo goes on top.
-	if iw >= 70 {
-		u := logoScale(iw*2/5, maxRows)
-		logoW := 13*u + 2
-		infoW := iw - logoW - 2
-		b.lines = hjoin([]int{logoW, 2, infoW}, logoLines(t.logo(), logoW, u), nil, themeInfo(t, in, infoW, lay.d.theme))
-		return b
-	}
-	b.lines = logoLines(t.logo(), iw, logoScale(iw, maxRows))
-	b.lines = append(b.lines, "")
-	b.lines = append(b.lines, info...)
-	return b
+	return &box{title: "theme", color: t.Accent, right: t.Mode, lines: themeInfo(t, in, inner(w), lay.d.theme)}
 }
 
 // themeInfo lists the name, palette, key colors and desktop settings. A
@@ -406,12 +502,15 @@ func themeInfo(t *Theme, in *Info, iw, level int) []string {
 	if vlen(t.Name)+vlen(source)+2 > iw {
 		source = ""
 	}
-	lines = append(lines, spread(fg(t.Accent)+bold(trunc(t.Name, iw)), fg(t.dim())+source, iw))
+	lines = append(lines, spread(fg(t.text(t.Accent))+bold(trunc(t.Name, iw)), fg(t.dim())+source, iw))
+	if level >= 2 {
+		if depth != depthNone {
+			lines[0] = spread(fg(t.text(t.Accent))+bold(trunc(t.Name, iw-9)), miniPalette(t), iw)
+		}
+		return lines
+	}
 	if depth != depthNone {
 		lines = append(lines, paletteStrip(t, iw)...)
-	}
-	if level >= 2 {
-		return lines
 	}
 	lines = append(lines, "")
 
@@ -510,17 +609,9 @@ func (t *Theme) extra() *themeExtra {
 func paletteStrip(t *Theme, iw int) []string {
 	sw := swatches(t)
 	n := len(sw)
-	cell := max(1, min(4, (iw+1)/n-1))
-	used := n*cell + n - 1
-	lead := strings.Repeat(" ", max(0, (iw-used)/2))
 	var top, bot strings.Builder
-	top.WriteString(lead)
-	bot.WriteString(lead)
 	for i, s := range sw {
-		if i > 0 {
-			top.WriteString(" ")
-			bot.WriteString(" ")
-		}
+		cell := (i+1)*iw/n - i*iw/n
 		top.WriteString(fg(s.Normal) + strings.Repeat("█", cell))
 		bot.WriteString(fg(s.Bright) + strings.Repeat("█", cell))
 	}
@@ -548,8 +639,8 @@ func chip(t *Theme, name string, c RGB, nameW int) string {
 // and level 2 keeps the first three rows.
 func sysBox(t *Theme, in *Info, w, level int) *box {
 	iw := inner(w)
-	userHost := fg(t.Accent) + in.User + fg(t.dim()) + "@" + fg(t.Foreground) + in.Host
-	b := &box{title: "sys", num: 2, color: t.Blue, right: userHost}
+	userHost := fg(t.text(t.Accent)) + in.User + fg(t.dim()) + "@" + fg(t.Foreground) + in.Host
+	b := &box{title: "system", color: t.Blue, right: userHost}
 	// A narrow box uses short labels, so that the values keep their room.
 	lw := 9
 	short := map[string]string{}
@@ -612,7 +703,7 @@ func cpuBox(t *Theme, in *Info, w int, lay layout) *box {
 	if c.CurGHz > 0 {
 		right = fmt.Sprintf("%.1f GHz", c.CurGHz)
 	}
-	b := &box{title: "cpu", num: 3, color: t.Magenta, right: right}
+	b := &box{title: "cpu", color: t.Magenta, right: right}
 
 	if level < 2 {
 		threads := fmt.Sprintf("%dc · %dt", c.Cores, c.Threads)
@@ -645,6 +736,9 @@ func cpuBox(t *Theme, in *Info, w int, lay layout) *box {
 	}
 	if !c.NoUsage {
 		b.lines = append(b.lines, spread(fg(t.dim())+pad("cores", lw)+sparkbars(cores, t.heat(), gap), temp, iw))
+		if lay.d.coreRows > 0 {
+			b.lines = append(b.lines, coreMeters(t, c.PerCore, iw, lay.d.coreRows)...)
+		}
 	}
 
 	if level < 1 {
@@ -652,9 +746,24 @@ func cpuBox(t *Theme, in *Info, w int, lay layout) *box {
 		if iw < lw+len(load) {
 			load = fmt.Sprintf("%.2f", c.Load[0])
 		}
-		b.lines = append(b.lines, spread(kv(t, "load", lw, load), fg(t.dim())+fmt.Sprintf("%d procs", c.Procs), iw))
+		b.lines = append(b.lines, spread(kv(t, "load", lw, load), fg(t.dim())+fmt.Sprintf("%d tasks", c.Procs), iw))
 	}
 	return b
+}
+
+func coreMeters(t *Theme, cores []float64, w, rows int) []string {
+	cols := (len(cores) + rows - 1) / rows
+	lines := make([]string, rows)
+	for i, v := range cores {
+		col := i % cols
+		width := (col+1)*(w+2)/cols - col*(w+2)/cols - 2
+		label := fmt.Sprintf("%3d ", i)
+		if col > 0 {
+			lines[i/cols] += "  "
+		}
+		lines[i/cols] += fg(t.dim()) + label + meter(t, width-len(label)-5, v, t.heat()) + fg(t.Foreground) + " " + pct(v)
+	}
+	return lines
 }
 
 // squeeze averages values into n buckets.
@@ -675,7 +784,7 @@ func squeeze(v []float64, n int) []float64 {
 // keeps only the memory row. Narrow boxes leave out the sizes.
 func memBox(t *Theme, in *Info, w, level int) *box {
 	iw := inner(w)
-	b := &box{title: "mem", num: 4, color: t.Green}
+	b := &box{title: "memory", color: t.Green}
 	m := in.Mem
 	if m.Total > 0 {
 		b.right = human(m.Total)
@@ -716,18 +825,27 @@ func memBox(t *Theme, in *Info, w, level int) *box {
 func netBox(t *Theme, in *Info, w int, lay layout) *box {
 	iw := inner(w)
 	n := in.Net
-	b := &box{title: "net", num: 5, color: t.Red, right: n.Iface}
+	b := &box{title: "network", color: t.Blue, right: n.Iface}
 	if n.Iface == "" {
 		b.lines = append(b.lines, fg(t.dim())+"offline")
 		return b
 	}
 	lw := 6
 	b.lines = append(b.lines, kv(t, "ip", lw, trunc(cmpOr(n.IP, "none"), iw-lw)))
-	if h := lay.hist; h != nil && len(h.rx) > 0 && lay.d.netH > 0 && lay.d.net == 0 {
-		last := func(v []float64) float64 { return v[len(v)-1] }
-		b.lines = append(b.lines, spread(kv(t, "down", lw, fg(t.Cyan)+"↓ "+fg(t.Foreground)+rate(last(h.rx))), fg(t.dim())+human(n.RX), iw))
+	if h := lay.hist; h != nil {
+		latest := func(v []float64) string {
+			if len(v) == 0 {
+				return "-"
+			}
+			return rate(v[len(v)-1])
+		}
+		if lay.d.net == 1 {
+			b.lines = append(b.lines, fg(t.text(t.Cyan))+"↓ "+fg(t.Foreground)+latest(h.rx)+"  "+fg(t.text(t.Orange))+"↑ "+fg(t.Foreground)+latest(h.tx))
+			return b
+		}
+		b.lines = append(b.lines, spread(kv(t, "down", lw, fg(t.Cyan)+"↓ "+fg(t.Foreground)+latest(h.rx)), fg(t.dim())+human(n.RX), iw))
 		b.lines = append(b.lines, graph(normalize(h.rx, 64<<10), iw, lay.d.netH, []RGB{t.Blue, t.Cyan}, t)...)
-		b.lines = append(b.lines, spread(kv(t, "up", lw, fg(t.Orange)+"↑ "+fg(t.Foreground)+rate(last(h.tx))), fg(t.dim())+human(n.TX), iw))
+		b.lines = append(b.lines, spread(kv(t, "up", lw, fg(t.Orange)+"↑ "+fg(t.Foreground)+latest(h.tx)), fg(t.dim())+human(n.TX), iw))
 		b.lines = append(b.lines, graph(normalize(h.tx, 64<<10), iw, lay.d.netH, []RGB{t.Yellow, t.Orange}, t)...)
 	} else {
 		b.lines = append(b.lines, kv(t, "total", lw, fg(t.Cyan)+"↓ "+fg(t.Foreground)+human(n.RX)+"  "+fg(t.Orange)+"↑ "+fg(t.Foreground)+human(n.TX)))
@@ -744,7 +862,7 @@ func netBox(t *Theme, in *Info, w int, lay layout) *box {
 func batBox(t *Theme, in *Info, w, level int) *box {
 	iw := inner(w)
 	bt := in.Bat
-	b := &box{title: "bat", num: 6, color: t.Yellow, right: bt.Status}
+	b := &box{title: "battery", color: t.Yellow, right: bt.Status}
 	frac := float64(bt.Capacity) / 100
 	p := fmt.Sprintf(" %d%%", bt.Capacity)
 	b.lines = append(b.lines, meter(t, iw-vlen(p), frac, []RGB{t.Red, t.Yellow, t.Green})+fg(t.Foreground)+p)

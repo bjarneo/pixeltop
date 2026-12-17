@@ -193,8 +193,13 @@ func TestGraph(t *testing.T) {
 }
 
 func fakeInfo() *Info {
+	var procs []process
+	for i, name := range []string{"browser", "editor", "compositor", "terminal", "music", "git", "pixeltop", "shell", "dbus-daemon", "systemd", "networkd", "pipewire"} {
+		procs = append(procs, process{pid: 201 + i*197, name: name, state: "S", cpu: float64(12-i) * 0.9, rss: uint64(12-i) * 180 << 20})
+	}
 	return &Info{
-		User: "user", Host: "host", OS: "Omarchy 4.0.0", OSLike: "arch",
+		Processes: procs,
+		User:      "user", Host: "host", OS: "Omarchy 4.0.0", OSLike: "arch",
 		Model: "Framework Laptop 13", Kernel: "7.2.3-arch1-1", Uptime: 90 * time.Minute,
 		Packages: "1049 pacman · 12 flatpak", Shell: "bash 5.3", WM: "Hyprland 0.56", Session: "wayland",
 		Terminal: "ghostty", TermFont: "JetBrainsMono Nerd Font 9", Displays: []string{"2880x1800 @ 120Hz"},
@@ -235,7 +240,7 @@ func plainWidth(t *testing.T, l string) int {
 func TestDashboardFitsEveryTerminal(t *testing.T) {
 	th := builtinTheme()
 	hist := &history{cpu: []float64{0.1, 0.5, 0.9}, rx: []float64{1e3, 5e5}, tx: []float64{2e3, 1e4}}
-	live := layout{hist: hist, clock: "12:00:00", hint: "- 1000ms + · q quit", d: detail{cpuH: 4, netH: 2}}
+	live := layout{hist: hist, clock: "12:00:00", interval: 1000, d: detail{cpuH: 4, netH: 2}}
 	noBat := fakeInfo()
 	noBat.Bat = nil
 	infos := map[string]*Info{"battery": fakeInfo(), "no battery": noBat}
@@ -243,7 +248,7 @@ func TestDashboardFitsEveryTerminal(t *testing.T) {
 	for name, in := range infos {
 		for _, w := range []int{24, 27, 30, 36, 44, 52, 60, 70, 77, 78, 89, 90, 99, 100, 119, 120, 139, 140, 160, 199, 200, 260} {
 			for _, rows := range []int{0, 6, 8, 12, 16, 20, 24, 30, 40, 60} {
-				for _, lay := range []layout{live, {d: detail{logo: 2}}, {}} {
+				for _, lay := range []layout{live, {hist: hist, focus: 'p'}, {hist: hist, focus: 't'}, {}} {
 					if lay.hist == nil && rows > 0 && rows != 24 {
 						continue
 					}
@@ -287,6 +292,47 @@ func TestWideShortTerminalsUseMoreColumns(t *testing.T) {
 	first = dashboard(th, fakeInfo(), 110, 60, live)[0]
 	if n := strings.Count(first, "╭"); n != 2 {
 		t.Errorf("110x60 has %d columns; want 2", n)
+	}
+}
+
+func TestFullscreenUsesBothDimensions(t *testing.T) {
+	th, in := builtinTheme(), fakeInfo()
+	in.Processes = nil
+	for i := range 600 {
+		in.Processes = append(in.Processes, process{pid: i + 1, name: "worker-" + itoa(i+1)})
+	}
+	lay := layout{hist: &history{cpu: []float64{0.6}, rx: []float64{1}, tx: []float64{1}}, d: detail{cpuH: 4, netH: 2}}
+	for _, size := range [][2]int{{110, 60}, {201, 52}, {325, 78}, {402, 110}} {
+		w, h := size[0], size[1]
+		lines := dashboard(th, in, w, h, lay)
+		if len(lines) != h || !strings.Contains(lines[h-1], "quit") || !strings.Contains(lines[h-2], "╯") {
+			t.Fatalf("%dx%d: missing bottom border or shortcuts", w, h)
+		}
+		for i, line := range lines {
+			if plainWidth(t, line) != w {
+				t.Fatalf("%dx%d: line %d does not span the terminal", w, h, i)
+			}
+		}
+		if n := strings.Count(strings.Join(lines, "\n"), "worker-"); n < h-36 {
+			t.Fatalf("%dx%d: only %d process rows", w, h, n)
+		}
+	}
+}
+
+func TestProcessGridLastPageAfterResize(t *testing.T) {
+	in := fakeInfo()
+	lay := layout{hist: &history{}, focus: 'p', offset: 100}
+	th := builtinTheme()
+	for _, w := range []int{168, 112, 56, 240} {
+		lay.offset = 100
+		lay.clampOffset(th, in, w, 7)
+		out := strings.Join(dashboard(th, in, w, 7, lay), "\n")
+		for i, p := range in.Processes {
+			count := strings.Count(out, p.name)
+			if count > 1 || (count == 1) != (i >= lay.offset) {
+				t.Fatalf("width %d offset %d: process %s appears %d times", w, lay.offset, p.name, count)
+			}
+		}
 	}
 }
 
@@ -353,36 +399,6 @@ func TestParseArgs(t *testing.T) {
 func TestOSVersionTrim(t *testing.T) {
 	if v := leadingVersion.FindString("4.0.0.r6646.gbf44355"); v != "4.0.0" {
 		t.Errorf("version = %q", v)
-	}
-}
-
-func TestLogoGrid(t *testing.T) {
-	depth = depthNone
-	defer func() { depth = depthTrue }()
-	for _, row := range omarchyLogo {
-		if len(row) != 13 {
-			t.Fatalf("logo row %q is not 13 pixels", row)
-		}
-	}
-	// At scale 2 each logo pixel is two cells wide and one row tall.
-	lines := logoLines(nil, 30, 2)
-	if len(lines) != 13 {
-		t.Fatalf("scale 2 logo has %d rows; want 13", len(lines))
-	}
-	if strings.TrimSpace(lines[0]) != strings.Repeat("█", 26) {
-		t.Errorf("top row = %q", lines[0])
-	}
-	if got := strings.TrimRight(lines[12], " "); got != "  "+strings.Repeat("█", 14)+"  "+strings.Repeat("█", 10) {
-		t.Errorf("bottom row = %q", got)
-	}
-	for _, l := range lines {
-		if vlen(l) > 30 {
-			t.Errorf("logo line wider than 30 cells: %q", l)
-		}
-	}
-	// At scale 1 half blocks put two logo rows in one text row.
-	if n := len(logoLines(nil, 13, 1)); n != 7 {
-		t.Errorf("scale 1 logo has %d rows; want 7", n)
 	}
 }
 

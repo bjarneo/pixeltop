@@ -16,7 +16,7 @@ import (
 // contrast against the background, and a preview of code and a terminal.
 func paletteView(t *Theme, w int) []string {
 	var out []string
-	colors := &box{title: "colors", num: 1, color: t.Accent, right: t.Name}
+	colors := &box{title: "colors", color: t.Accent, right: t.Name}
 	iw := inner(w)
 
 	// A wide box shows one row per color. A narrow box collapses each color
@@ -50,7 +50,7 @@ func paletteView(t *Theme, w int) []string {
 	}
 	out = append(out, colors.render(t, w, colors.height())...)
 
-	shades := &box{title: "shades", num: 2, color: t.Blue, right: "ratio on background"}
+	shades := &box{title: "shades", color: t.Blue, right: "ratio on background"}
 	list := append([]swatch{{"accent", t.Accent, t.Accent}}, t.shades()...)
 	perCol, cw := (len(list)+1)/2, iw/2
 	if cw < 30 {
@@ -71,7 +71,7 @@ func paletteView(t *Theme, w int) []string {
 	}
 	out = append(out, shades.render(t, w, shades.height())...)
 
-	prev := &box{title: "preview", num: 3, color: t.Magenta, right: t.Mode}
+	prev := &box{title: "preview", color: t.Magenta, right: t.Mode}
 	code := codePreview(t)
 	term := termPreview(t)
 	codeW := 50

@@ -17,8 +17,8 @@ Usage:
   pixeltop [command] [flags]
 
 Commands:
-  (none)          Show the dashboard and refresh it on every interval, as btop
-                  does. Press + or - to change the interval. Press q to quit
+  (none)          Show the live dashboard. Press p for processes or t for the theme.
+                  Press s to sort, Space to pause, + or - to set the interval, q to quit.
   palette         Print every theme color with hex values, contrast and a code preview
   themes [text]   Print a gallery of the installed Omarchy themes. Text filters by name
 
@@ -30,7 +30,6 @@ Flags:
       --color MODE     Set the color output: auto, truecolor, 256 or none (default auto)
       --bg             Paint the theme background behind the output
       --no-bg          Never paint the theme background
-      --no-logo        Hide the Omarchy logo
   -v, --version        Print the version
 
 The dashboard adapts to the terminal size, down to 24 columns and 6 rows.
@@ -56,7 +55,6 @@ type options struct {
 	color    string
 	paint    bool
 	noPaint  bool
-	noLogo   bool
 	once     bool
 	version  bool
 }
@@ -83,7 +81,9 @@ func parseArgs(args []string) (options, []string, error) {
 	fs.StringVar(&o.color, "color", "auto", "")
 	fs.BoolVar(&o.paint, "bg", false, "")
 	fs.BoolVar(&o.noPaint, "no-bg", false, "")
-	fs.BoolVar(&o.noLogo, "no-logo", false, "")
+	// Accept legacy flags in shell startup files.
+	fs.Bool("no-logo", false, "")
+	fs.Bool("no-wallpaper", false, "")
 
 	// Accept flags before and after positional arguments.
 	var pos []string
@@ -185,11 +185,7 @@ func execute(o options, pos []string) error {
 		return fmt.Errorf("live mode needs a terminal. Use --once to print one snapshot")
 	}
 	in := collect(120 * time.Millisecond)
-	lay := layout{}
-	if o.noLogo {
-		lay.d.logo = 2
-	}
-	lines := dashboard(t, in, width, 0, lay)
+	lines := dashboard(t, in, width, 0, layout{})
 	return emit(lines, maxWidth(lines))
 }
 
